@@ -93,10 +93,10 @@ def _rescale_yield(series: pd.Series) -> pd.Series:
 
 
 def _yields_in_percent(long_yield: pd.Series, short_yield: pd.Series) -> tuple[pd.Series, pd.Series]:
-    """Same scale for both legs. One median above 15 means the pair is times 10."""
-    if np.nanmedian(long_yield) > 15 or np.nanmedian(short_yield) > 15:
-        return long_yield / 10.0, short_yield / 10.0
-    return long_yield, short_yield
+    """Choose one scale for both legs, using only observations seen so far."""
+    scaled = long_yield.expanding().median().gt(15) | short_yield.expanding().median().gt(15)
+    divisor = scaled.map({True: 10.0, False: 1.0})
+    return long_yield / divisor, short_yield / divisor
 
 
 def _normalize_start(start_date: str) -> str:
@@ -129,7 +129,7 @@ def _download(ticker: str, start_date: str):
 
 
 def _prepare_market_frame(series_map: dict[str, pd.Series]) -> pd.DataFrame:
-    """Align series, fill short holes, drop a series that no longer updates."""
+    """Align series, preserving older observations when an optional series stops."""
     missing = [name for name in _REQUIRED if name not in series_map]
     if missing:
         raise RuntimeError(f"Missing required series: {missing}")
@@ -144,16 +144,7 @@ def _prepare_market_frame(series_map: dict[str, pd.Series]) -> pd.DataFrame:
     anchor = combined.dropna(subset=list(_REQUIRED))
     if anchor.empty:
         raise RuntimeError("Missing required series after alignment")
-    last = anchor.index.max()
-
-    for column in list(combined.columns):
-        if column in _REQUIRED:
-            continue
-        last_valid = combined[column].last_valid_index()
-        if last_valid is None or last_valid < last:
-            combined = combined.drop(columns=column)
-
-    return combined.loc[:last].dropna(subset=list(_REQUIRED))
+    return anchor
 
 
 def fetch_market_data(start_date: str) -> tuple[pd.DataFrame, list[str]]:
@@ -233,29 +224,26 @@ def _stress_sign_index(columns: pd.Index) -> int | None:
 
 
 def _rolling_pc1(
-    values: np.ndarray,
+    z_scores: pd.DataFrame,
     window: int,
-    sign_idx: int | None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """PC1 at t from the previous `window` rows only, then project row t."""
-    count, width = values.shape
-    cumulative = np.zeros((count + 1, width))
-    cumulative[1:] = np.cumsum(values, axis=0)
-    outer = values[:, :, None] * values[:, None, :]
-    cumulative_outer = np.zeros((count + 1, width, width))
-    cumulative_outer[1:] = np.cumsum(outer, axis=0)
+) -> tuple[np.ndarray, pd.Series, pd.Series, np.ndarray]:
+    """Project each row using factors available in that row and its past window."""
+    values = z_scores.to_numpy(dtype=float)
+    finite = np.isfinite(values)
+    scores = np.full(len(values), np.nan)
+    last_loadings = last_mean = last_ratio = None
 
-    scores = np.full(count, np.nan)
-    last_comp = None
-    last_mean = None
-    last_ratio = None
-
-    for index in range(window, count):
-        sum_x = cumulative[index] - cumulative[index - window]
-        sum_xx = cumulative_outer[index] - cumulative_outer[index - window]
-        mean = sum_x / window
-        cov = (sum_xx - window * np.outer(mean, mean)) / (window - 1)
-        cov = (cov + cov.T) / 2
+    for index in range(window, len(values)):
+        # Factor eligibility is point-in-time. A feed outage cannot remove the
+        # factor from an older window, or turn the index into a stale last print.
+        active = finite[index - window:index + 1].all(axis=0)
+        if not active.any():
+            continue
+        columns = z_scores.columns[active]
+        past = values[index - window:index, active]
+        mean = past.mean(axis=0)
+        centered = past - mean
+        cov = centered.T @ centered / (window - 1)
         evals, evecs = np.linalg.eigh(cov)
         order = np.argsort(evals)[::-1]
         evals = np.clip(evals[order], 0, None)
@@ -263,16 +251,17 @@ def _rolling_pc1(
         if total <= 1e-12:
             continue
         component = evecs[:, order[0]].copy()
+        sign_idx = _stress_sign_index(columns)
         if sign_idx is not None and component[sign_idx] < 0:
             component *= -1
-        scores[index] = float((values[index] - mean) @ component)
-        last_comp = component
-        last_mean = mean
+        scores[index] = float((values[index, active] - mean) @ component)
+        last_loadings = pd.Series(component, index=columns)
+        last_mean = pd.Series(mean, index=columns)
         last_ratio = evals / total
 
-    if last_comp is None or last_mean is None or last_ratio is None:
-        raise ValueError("PCA window has no variance")
-    return scores, last_comp, last_mean, last_ratio
+    if last_loadings is None or last_mean is None or last_ratio is None:
+        raise ValueError("PCA window has no usable factors or no variance")
+    return scores, last_loadings, last_mean, last_ratio
 
 
 def compute_stress_index(
@@ -309,24 +298,13 @@ def compute_stress_index(
     z_scores = z_scores.dropna(axis=1, how="all")
     if z_scores.shape[1] == 0:
         raise ValueError("No usable stress factor")
-    valid = z_scores.dropna()
-    if len(valid) <= pca_window:
-        raise ValueError(
-            f"Only {len(valid)} valid observations, need more than {pca_window}"
-        )
+    if len(z_scores) <= pca_window:
+        raise ValueError(f"Only {len(z_scores)} observations, need more than {pca_window}")
 
-    scores, component, mean, ratio = _rolling_pc1(
-        valid.to_numpy(dtype=float),
-        pca_window,
-        _stress_sign_index(valid.columns),
-    )
-    raw = pd.Series(scores, index=valid.index).dropna()
-    if raw.empty:
-        raise ValueError("PCA window has no variance")
+    scores, loadings, window_mean, ratio = _rolling_pc1(z_scores, pca_window)
+    raw = pd.Series(scores, index=z_scores.index).dropna()
     smoothed = raw.ewm(span=ema_span, min_periods=1).mean()
-    loadings = pd.Series(component, index=valid.columns)
-    window_mean = pd.Series(mean, index=valid.columns)
-    return smoothed, raw, valid.loc[raw.index], loadings, ratio, window_mean
+    return smoothed, raw, z_scores.loc[raw.index], loadings, ratio, window_mean
 
 
 def latest_contributions(
@@ -335,7 +313,7 @@ def latest_contributions(
     window_mean: pd.Series,
 ) -> pd.Series:
     """Contribution of the latest z-score. The parts sum to the raw index."""
-    current = z_scores.iloc[-1]
+    current = z_scores.iloc[-1].reindex(loadings.index)
     return ((current - window_mean) * loadings).sort_values(ascending=False)
 
 

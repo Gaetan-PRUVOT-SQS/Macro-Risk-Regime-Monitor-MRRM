@@ -243,6 +243,26 @@ def test_past_stress_ignores_future(market_df):
     assert np.allclose(_s1.loc[common], _s2.loc[common], atol=1e-8)
 
 
+def test_market_feed_outage_preserves_historical_scores(market_df):
+    cutoff = len(market_df) * 2 // 3
+    data = {field: market_df[field].dropna() for field in market_df}
+    data["HYG"] = data["HYG"].iloc[:cutoff]
+
+    def compute(series_map):
+        market = mrrm._prepare_market_frame(series_map)
+        indicators = mrrm.build_stress_indicators(market, 21)
+        return mrrm.compute_stress_index(indicators, 40, 3.0, 5, 40)
+
+    prefix = compute({field: series.iloc[:cutoff] for field, series in data.items()})
+    full = compute(data)
+    assert "Credit" in prefix[3].index
+    assert "Credit" not in full[3].index
+    assert full[1].index[-1] == market_df.index[-1]
+    pd.testing.assert_series_equal(prefix[1], full[1].loc[prefix[1].index])
+    pd.testing.assert_series_equal(prefix[0], full[0].loc[prefix[0].index])
+    assert np.isclose(mrrm.latest_contributions(full[2], full[3], full[5]).sum(), full[1].iloc[-1])
+
+
 def test_last_day_does_not_rewrite_history(market_df):
     indicators = mrrm.build_stress_indicators(market_df, 21)
     shocked = indicators.copy()
@@ -446,7 +466,7 @@ def test_prepare_fills_five_day_gap_and_leaves_the_sixth():
     assert six["HYG"].isna().sum() == 1
 
 
-def test_prepare_drops_series_that_stopped_and_strips_tz():
+def test_prepare_keeps_history_of_stopped_series_and_strips_tz():
     index = pd.bdate_range("2020-01-01", periods=30, tz="UTC")
     hyg = _prices(index, 80)
     hyg.iloc[-10:] = np.nan
@@ -459,7 +479,8 @@ def test_prepare_drops_series_that_stopped_and_strips_tz():
     )
     assert frame.index.tz is None
     assert frame.index[0] == pd.Timestamp("2020-01-01")
-    assert "HYG" not in frame.columns
+    assert frame["HYG"].iloc[:-5].notna().all()
+    assert frame["HYG"].iloc[-5:].isna().all()
     assert len(frame) == 30
 
 

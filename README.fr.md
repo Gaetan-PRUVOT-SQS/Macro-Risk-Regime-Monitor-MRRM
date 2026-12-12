@@ -7,7 +7,7 @@ Page locale qui suit le stress du marché. Elle télécharge quelques séries Ya
 
 La page se lance en local. La date de départ se règle dans la barre latérale, 2007 par défaut. Cette barre règle aussi la longueur des fenêtres, le nombre de régimes et la méthode. Les cours restent en cache six heures. Le bouton Clear cache relance le téléchargement.
 
-En haut, le régime en cours et le niveau de l'indice. Dessous : la courbe, les facteurs en z-score, les poids du jour, une heatmap, le S&P 500 coloré par régime, et un tableau de dates de crise connues (2008, 2011, 2015, 2018, 2020, 2022, 2024). Un bouton exporte le CSV. Une série optionnelle qui ne joint plus la fin est laissée de côté, avec un avertissement. S&P 500 et VIX sont obligatoires.
+En haut, le régime en cours et le niveau de l'indice. Dessous : la courbe, les facteurs en z-score, les poids du jour, une heatmap, le S&P 500 coloré par régime, et un tableau de dates de crise connues (2008, 2011, 2015, 2018, 2020, 2022, 2024). Un bouton exporte le CSV. Quand une série optionnelle ne se met plus à jour, elle sort des nouvelles fenêtres d’ACP, sans effacer son historique. Un avertissement le signale. S&P 500 et VIX sont obligatoires.
 
 Les cours viennent de Yahoo Finance, prix ajustés.
 

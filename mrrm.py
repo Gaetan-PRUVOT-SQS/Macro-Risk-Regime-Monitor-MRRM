@@ -93,21 +93,24 @@ try:
 
     st.success(
         f"{stress.index[0].date()} → {stress.index[-1].date()} · "
-        f"{len(stress):,} obs · {len(z_scores.columns)} factors · "
+        f"{len(stress):,} obs · {len(loadings)} active factors · "
         f"PC1 = {explained_var[0] * 100:.1f}% · {method_tag}"
     )
 
     current_stress = stress.iloc[-1]
     current_regime = regime.iloc[-1]
-    current_z = z_scores.iloc[-1]
+    current_z = z_scores.iloc[-1].reindex(loadings.index)
+    missing = z_scores.columns.difference(loadings.index).tolist()
+    if missing:
+        st.warning("Factors unavailable in the latest PCA window: " + ", ".join(missing))
     contributions = core.latest_contributions(z_scores, loadings, window_mean)
 
     col_regime, col_stress = st.columns(2)
     col_regime.metric("Current regime", current_regime)
     col_stress.metric("Stress index", f"{current_stress:.2f}")
 
-    z_cols = st.columns(len(z_scores.columns))
-    for i, name in enumerate(z_scores.columns):
+    z_cols = st.columns(len(current_z))
+    for i, name in enumerate(current_z.index):
         z_cols[i].metric(f"Z({name})", f"{current_z[name]:.2f}")
 
     st.plotly_chart(
